@@ -15,6 +15,54 @@ permissions:
   contents: write
 
 jobs:
+  # ─────────────────────────────────────────────────────────────
+  # 固件 UI · host 目标编译门禁
+  #
+  # 这是「模拟屏 = 固件回显」这套架构的**不变式守门人**：
+  # 只要这条在，回显屏就永远可构建；一旦有人往 src/ui/ 里塞了
+  # 只能在 ESP32 上跑的代码（直接调 Arduino / esp_heap_caps），
+  # 这里立刻红，而不是等模拟屏做不出来时才发现。
+  #
+  # 判定只看「编不编译得过」，**不做像素 diff**：
+  # 基线 PNG 会变成第四个真相源，而 UI 天天在加页面，基线天天要重录。
+  # 截图产出为 artifact，给人眼看 —— 人眼审阅是廉价的一次性判断。
+  # ─────────────────────────────────────────────────────────────
+  host-ui-compile:
+    name: 固件 UI · host 目标编译门禁
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # LVGL 8.3.11 —— 钉死 commit，不跟分支走。
+      # 平台固件用的是 lvgl/lvgl@^8.3.11（PlatformIO 拉的 release/v8.3），
+      # host 侧必须编同一份，否则「同一份 UI 出同一像素」的前提就不成立。
+      - name: 取 LVGL 8.3.11 源码（钉死 commit）
+        run: |
+          set -e
+          mkdir -p /tmp/lvgl83
+          cd /tmp/lvgl83
+          git init -q
+          git remote add origin https://github.com/lvgl/lvgl.git
+          git fetch -q --depth 1 origin fbb73d4b3ffe086a7218bd1a8e51f9e7a260c4b9
+          git checkout -q FETCH_HEAD
+          test -f lvgl.h
+          echo "LVGL commit: $(git rev-parse HEAD)"
+
+      - name: 编译 host 渲染器（固件 UI 原样编到 host）
+        run: |
+          set -e
+          bash test/host_render/build.sh
+
+      - name: 固件首屏截图（artifact 供人眼审阅，不判 pass/fail）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-ui-snapshot
+          path: |
+            /tmp/abbot_host_home.png
+            /tmp/abbot_host_home.rgb565
+          if-no-files-found: warn
+
   build:
     runs-on: ubuntu-22.04
     steps:

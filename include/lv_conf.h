@@ -19,7 +19,14 @@
  */
 
 /* clang-format off */
-#if 0 /*Set it to "1" to enable content*/
+/* 内容开关：LVGL 官方 template 里这行是 `#if 0`（模板默认关闭）。
+ * 本文件是**已启用的实配**（不是模板），必须置 1，否则整份配置全部失效、
+ * LVGL 静默退回 lv_conf_internal.h 的默认值：
+ *   - LV_MEM_CUSTOM 退回 0 → 用 LVGL 内部 48KB 静态池，取代 malloc/PSRAM（违反 doc/02 §2.2）
+ *   - LV_COLOR_16_SWAP 退回 0 → ST7796 走 SPI 字节序错
+ * 2026-11-30: 修掉这个"整份配置从未生效"的坑（host 渲染时表现为 lv_mem 分配失败后死转）。
+ */
+#if 1 /*Set it to "1" to enable content*/
 
 #ifndef LV_CONF_H
 #define LV_CONF_H

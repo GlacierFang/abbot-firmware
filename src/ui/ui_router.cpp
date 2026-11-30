@@ -476,7 +476,8 @@ static void ui_paired_refresh(void)
  */
 static void ui_page_action(ui_page_t page)
 {
-    int idx = ui_pages_cursor_index(page);
+    /* 首页是二维宫格 —— 光标不走列表, 取格子索引 */
+    int idx = (page == PAGE_HOME) ? ui_pages_home_index() : ui_pages_cursor_index(page);
     switch (page) {
     case PAGE_CAMERA: {
         /* 短按 = 拍照：投递抓拍请求（UI 核 → 相机任务，doc/02 §4.2） */
@@ -670,6 +671,11 @@ static void ui_page_action(ui_page_t page)
 /** 方向键：列表页移动光标；解析结果页滚动正文（doc/03 §三）。 */
 static void ui_page_nav(ui_page_t page, int delta)
 {
+    if (page == PAGE_HOME) {
+        /* 首页宫格: 上下换行 */
+        ui_pages_home_move(0, delta);
+        return;
+    }
     if (page == PAGE_SOLVE_RESULT) {
         ui_pages_solve_scroll(delta);
         return;
@@ -703,6 +709,11 @@ static void ui_page_nav(ui_page_t page, int delta)
  */
 static void ui_page_side(ui_page_t page, int delta)
 {
+    if (page == PAGE_HOME) {
+        /* 首页宫格: 左右换列 */
+        ui_pages_home_move(delta, 0);
+        return;
+    }
     if (page == PAGE_KEYBOARD) {
         /* 键盘：左右换列 */
         ui_pages_keyboard_move(delta, 0, (uint32_t)millis());

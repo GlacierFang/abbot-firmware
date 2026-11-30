@@ -26,6 +26,8 @@
 #include "ui_ota_page.h"
 #include "ui_weather.h"
 #include "ui_wifi_bg.h"
+#include "ui_unibg.h"
+#include "ui_home_icons.h"
 #include "wifi_model.h"
 
 /* ===================== 颜色（中性骨架，落地前按 doc/03 §一 核对） ===================== */
@@ -34,9 +36,11 @@
 #define UI_C_LINE      lv_color_hex(0xD7DCE3)
 #define UI_C_TEXT      lv_color_hex(0x1F2430)
 #define UI_C_SUBTEXT   lv_color_hex(0x6B7280)
-#define UI_C_ACCENT    lv_color_hex(0x2F6FED)
+/* 主色（墨绿）—— 2026-11-30 定：壁纸是米白+沙金的暖调纸感，饱和蓝贴上去像外来色。
+ * 模拟屏同值见 server/web/index.html 的 COL.acc，改一处必须同时改另一处。 */
+#define UI_C_ACCENT    lv_color_hex(0x166534)
 #define UI_C_WARN      lv_color_hex(0xB42318)
-#define UI_C_SELECT    lv_color_hex(0xEAF1FE)   /* 选中行底色 */
+#define UI_C_SELECT    lv_color_hex(0xE8F1EA)   /* 选中行底色 —— 模拟屏同值 COL.sel */
 
 /* ===================== 三区几何（doc/03 §二） ===================== */
 #define UI_STATUS_H    24
@@ -116,8 +120,12 @@ static int s_focus_minutes = UI_DATA_FOCUS_DEFAULT;
 static bool s_focus_loaded = false;
 static lv_obj_t *s_focus_value_label = NULL;
 
-/* 首页「今日课程」卡片 */
-static lv_obj_t *s_home_schedule_label = NULL;
+/* 首页六宫格（3 列 × 2 行）—— 坐标与图标数组都来自构建期产物 ui_home_icons.h */
+static lv_obj_t *s_home_label[UI_HOME_ICON_COUNT];
+static lv_obj_t *s_home_sel_frame = NULL;
+static lv_obj_t *s_home_sched_title = NULL;   /* 「今天 周X」 */
+static lv_obj_t *s_home_sched_body = NULL;    /* 「第N节 科目」 */
+static int s_home_sel = 0;
 /* 首页天气标签（真实数据：服务端应答里的 temp + text；空态显示温和提示） */
 static lv_obj_t *s_home_weather_label = NULL;
 /* 设置页「所在城市」右侧的值标签 */
@@ -472,6 +480,38 @@ static void ui_oobe_bg_init(void)
     s_oobe_bg_dsc.data = (uint8_t *)(uintptr_t)ui_wifi_bg;
 }
 
+/* ===================== 通用背景图（全 App 共用一份） =====================
+ *
+ * unibg.png 是所有页面的通用底图（abbot/ui/unibg.png → 构建期 RGB565 静态数组，
+ * 见 tools/gen_home_assets.py）。一份数组全局共用 —— flash 只占一份。
+ * 配网页（PAGE_WIFI_SCAN / PAGE_KEYBOARD）和开机品牌页（PAGE_OOBE）有自己的
+ * 整屏引导图，不铺这张。
+ */
+static lv_img_dsc_t s_unibg_dsc;
+
+static void ui_unibg_bg_init(void)
+{
+    s_unibg_dsc.header.cf = LV_IMG_CF_TRUE_COLOR;
+    s_unibg_dsc.header.w = UI_UNIBG_WIDTH;
+    s_unibg_dsc.header.h = UI_UNIBG_HEIGHT;
+    s_unibg_dsc.data_size = UI_UNIBG_PIXELS * 2;
+    s_unibg_dsc.data = (uint8_t *)(uintptr_t)ui_unibg;
+}
+
+/** 铺通用底图，并让状态条 / 内容层 / 提示条透明 —— 壁纸从整屏透上来。 */
+static void ui_apply_wallpaper(lv_obj_t *root, lv_obj_t *status, lv_obj_t *content,
+                               lv_obj_t *hint)
+{
+    lv_obj_t *bg = lv_img_create(root);
+    lv_img_set_src(bg, &s_unibg_dsc);
+    lv_obj_set_pos(bg, 0, 0);
+    lv_obj_move_to_index(bg, 0);
+
+    lv_obj_set_style_bg_opa(status, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(content, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(hint, LV_OPA_TRANSP, 0);
+}
+
 static void ui_build_oobe(lv_obj_t *content)
 {
     lv_obj_t *root = lv_obj_get_parent(content);
@@ -538,30 +578,174 @@ void ui_pages_set_pair_state(int state)
  * 天气行是**真实数据**：由 src/ui/ui_router.cpp 在收到服务端心跳应答后写入
  * （doc/05 §5.2 的 weather{temp,text}）。拿不到时显示温和提示，不显示假数据。
  */
-static void ui_build_home(lv_obj_t *content)
+/* ===================== 首页：六宫格 + 当天课表 =====================
+ *
+ * 页面坐标（y=0 是屏幕顶）:
+ *   课表块  标题 y=32 (16px) / 正文 y=56 (12px) —— 当天没课就整块不显示
+ *   宫格    图标 96x96, 列 x=8/112/216, 行 y=160/286
+ *           名称紧贴图标下方 UI_HOME_LABEL_GAP, 12px 居中
+ *
+ * 图标是构建期就把壁纸像素合成好的不透明图（tools/gen_home_assets.py）——
+ * 运行时按普通图片贴上去, 不依赖 16bit 下的真彩 alpha 解码。
+ * 天气不在这一层 —— 它在顶部状态栏左格（doc/03 §10.1）。
+ */
+#define HOME_GRID_COLS 3
+#define HOME_GRID_ROWS 2
+
+static const char *s_home_item_names[UI_HOME_ICON_COUNT] = {
+    "拍题导学", "语音提问", "学科卡片", "电子书架", "专注番茄", "系统设置"
+};
+
+static lv_img_dsc_t s_home_icon_dsc[UI_HOME_ICON_COUNT];
+
+static void ui_home_icons_init(void)
 {
-    lv_obj_t *card = ui_make_card(content);
-    lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 0);
-    lv_obj_t *label = ui_make_label(card, "今日课程\n暂时读不到课表", false);
-    lv_obj_align(label, LV_ALIGN_TOP_LEFT, 0, 0);
-    s_home_schedule_label = label;
-
-    /* 天气不在卡片里 —— 它在顶部状态栏左格（doc/03 §10.1），
-     * 与模拟屏一致：模拟屏的首页卡片也没有天气行。 */
-
-    static const char *items[] = {
-        "> [ 拍题导学 ]      剩余 8 / 共 10",
-        "  [ 语音提问 ]      说出你的想法",
-        "  [ 学科卡片 ]      已收录 4 个包",
-        "  [ 电子书架 ]      今日剩 45 分钟",
-        "  [ 专注番茄 ]      25分钟倒计时",
-        "  [ 系统设置 ]      WiFi/音量/OTA",
+    static const uint16_t *data[UI_HOME_ICON_COUNT] = {
+        ui_home_icon_0, ui_home_icon_1, ui_home_icon_2,
+        ui_home_icon_3, ui_home_icon_4, ui_home_icon_5
     };
     int i;
-    for (i = 0; i < 6; i++) {
-        lv_obj_t *row = ui_make_list_item(content, items[i], NULL);
-        lv_obj_align(row, LV_ALIGN_TOP_LEFT, 0, 110 + i * 36);
+    for (i = 0; i < UI_HOME_ICON_COUNT; i++) {
+        s_home_icon_dsc[i].header.cf = LV_IMG_CF_TRUE_COLOR;
+        s_home_icon_dsc[i].header.w = UI_HOME_ICON_W;
+        s_home_icon_dsc[i].header.h = UI_HOME_ICON_H;
+        s_home_icon_dsc[i].data_size = UI_HOME_ICON_PIXELS * 2;
+        s_home_icon_dsc[i].data = (uint8_t *)(uintptr_t)data[i];
     }
+}
+
+/** 格子左上角（页面坐标）。 */
+static void ui_home_grid_pos(int idx, lv_coord_t *x, lv_coord_t *y)
+{
+    static const lv_coord_t col_x[HOME_GRID_COLS] = {
+        UI_HOME_COL_X0, UI_HOME_COL_X1, UI_HOME_COL_X2
+    };
+    static const lv_coord_t row_y[HOME_GRID_ROWS] = {
+        UI_HOME_ROW_Y0, UI_HOME_ROW_Y1
+    };
+    *x = col_x[idx % HOME_GRID_COLS];
+    *y = row_y[idx / HOME_GRID_COLS];
+}
+
+/** 选中态：图标外 2px 主色描边, 名称跟着变色。 */
+static void ui_home_render(void)
+{
+    int i;
+    for (i = 0; i < UI_HOME_ICON_COUNT; i++) {
+        if (s_home_label[i] != NULL) {
+            lv_obj_set_style_text_color(s_home_label[i],
+                                        (i == s_home_sel) ? UI_C_ACCENT : UI_C_TEXT, 0);
+        }
+    }
+    if (s_home_sel_frame != NULL) {
+        lv_coord_t x, y;
+        ui_home_grid_pos(s_home_sel, &x, &y);
+        lv_obj_set_pos(s_home_sel_frame, x - 2, y - 2);
+    }
+}
+
+/** 首页光标：左右换列、上下换行。返回移动后的索引。 */
+int ui_pages_home_move(int dx, int dy)
+{
+    int col = s_home_sel % HOME_GRID_COLS;
+    int row = s_home_sel / HOME_GRID_COLS;
+    if (dx != 0) {
+        col += dx;
+        if (col < 0) {
+            col = 0;
+        }
+        if (col >= HOME_GRID_COLS) {
+            col = HOME_GRID_COLS - 1;
+        }
+    }
+    if (dy != 0) {
+        row += dy;
+        if (row < 0) {
+            row = 0;
+        }
+        if (row >= HOME_GRID_ROWS) {
+            row = HOME_GRID_ROWS - 1;
+        }
+    }
+    s_home_sel = row * HOME_GRID_COLS + col;
+    ui_home_render();
+    return s_home_sel;
+}
+
+/** 首页当前选中的格子（0..5）。 */
+int ui_pages_home_index(void)
+{
+    return s_home_sel;
+}
+
+/** 首页光标复位（进页时调用）。 */
+void ui_pages_home_reset(void)
+{
+    s_home_sel = 0;
+    ui_home_render();
+}
+
+static void ui_build_home(lv_obj_t *content)
+{
+    lv_obj_t *root = lv_obj_get_parent(content);
+
+    /* 这一层放首页自己的东西（课表块 + 宫格），按页面坐标摆:
+     * 墙纸已经铺在 root 底层, 这一层全是透明底, 只画字和图。 */
+    lv_obj_t *layer = lv_obj_create(root);
+    lv_obj_remove_style_all(layer);
+    lv_obj_set_size(layer, 320, 480);
+    lv_obj_set_pos(layer, 0, 0);
+    lv_obj_set_style_bg_opa(layer, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(layer, 0, 0);
+    lv_obj_set_style_pad_all(layer, 0, 0);
+    lv_obj_clear_flag(layer, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* ---- 当天课表（只有展示；没课就不占位） ---- */
+    s_home_sched_title = lv_label_create(layer);
+    lv_label_set_text(s_home_sched_title, "");
+    lv_obj_add_style(s_home_sched_title, &s_style_title, 0);
+    lv_obj_set_width(s_home_sched_title, 304);
+    lv_obj_set_pos(s_home_sched_title, 8, 32);
+
+    s_home_sched_body = lv_label_create(layer);
+    lv_label_set_text(s_home_sched_body, "");
+    lv_obj_add_style(s_home_sched_body, &s_style_body, 0);
+    lv_obj_set_width(s_home_sched_body, 304);
+    lv_obj_set_pos(s_home_sched_body, 8, 56);
+    lv_obj_add_flag(s_home_sched_title, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_home_sched_body, LV_OBJ_FLAG_HIDDEN);
+
+    /* ---- 六个功能格子 ---- */
+    int i;
+    for (i = 0; i < UI_HOME_ICON_COUNT; i++) {
+        lv_coord_t x, y;
+        ui_home_grid_pos(i, &x, &y);
+
+        lv_obj_t *icon = lv_img_create(layer);
+        lv_img_set_src(icon, &s_home_icon_dsc[i]);
+        lv_obj_set_pos(icon, x, y);
+
+        lv_obj_t *label = lv_label_create(layer);
+        lv_label_set_text(label, s_home_item_names[i]);
+        lv_obj_add_style(label, &s_style_body, 0);
+        lv_obj_set_width(label, UI_HOME_ICON_W);
+        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_pos(label, x, y + UI_HOME_ICON_H + UI_HOME_LABEL_GAP);
+        s_home_label[i] = label;
+    }
+
+    /* 选中框压在图标上面（最后建 → 画在最上层） */
+    s_home_sel_frame = lv_obj_create(layer);
+    lv_obj_remove_style_all(s_home_sel_frame);
+    lv_obj_set_size(s_home_sel_frame, UI_HOME_ICON_W + 4, UI_HOME_ICON_H + 4);
+    lv_obj_set_style_bg_opa(s_home_sel_frame, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_home_sel_frame, 2, 0);
+    lv_obj_set_style_border_color(s_home_sel_frame, UI_C_ACCENT, 0);
+    lv_obj_set_style_radius(s_home_sel_frame, 12, 0);
+    lv_obj_set_style_pad_all(s_home_sel_frame, 0, 0);
+    lv_obj_clear_flag(s_home_sel_frame, LV_OBJ_FLAG_SCROLLABLE);
+
+    ui_home_render();
 }
 
 /* 2. 拍题取景 (PAGE_CAMERA) */
@@ -1863,7 +2047,7 @@ static const ui_page_builder_t s_book_builders[PAGE_BOOK_COUNT - PAGE_BOOKSHELF]
 
 /* 各页底部提示文案 (doc/03 §五) */
 static const char *s_page_hints[PAGE_COUNT] = {
-    [PAGE_HOME]         = "上下移动 | 短按确定 | 长按退出",
+    [PAGE_HOME]         = "方向键移动 | 短按确定 | 长按退出",
     [PAGE_OOBE]         = "上下选择 | 短按确定",
     [PAGE_WIFI_SCAN]    = "上下选择 | 短按连接 | 长按退出",
     [PAGE_SETTINGS]     = "上下选择 | 左右调时长 | 短按确定 | 长按退出",
@@ -1962,6 +2146,8 @@ void ui_pages_init(lv_obj_t *parent)
 {
     ui_styles_init();
     ui_oobe_bg_init();
+    ui_unibg_bg_init();
+    ui_home_icons_init();
     ui_build_overlays(parent);
 
     int i;
@@ -1972,6 +2158,10 @@ void ui_pages_init(lv_obj_t *parent)
         s_pages[i].content = ui_make_content(root);
         s_pages[i].hint = ui_make_hint(root,
             (s_page_hints[i] != NULL) ? s_page_hints[i] : "");
+        /* 通用底图: 配网页与开机品牌页除外（它们自带整屏引导图） */
+        if (i != PAGE_OOBE && i != PAGE_WIFI_SCAN && i != PAGE_KEYBOARD) {
+            ui_apply_wallpaper(root, s_pages[i].status, s_pages[i].content, s_pages[i].hint);
+        }
         s_build_page = i;   /* 构建期间登记可选行 */
         s_item_count[i] = 0;
         s_cursor[i] = 0;
@@ -1988,6 +2178,8 @@ void ui_pages_init(lv_obj_t *parent)
         s_book_pages[i].status = ui_make_status(root, &s_book_pages[i]);
         s_book_pages[i].content = ui_make_content(root);
         s_book_pages[i].hint = ui_make_hint(root, s_book_hints[i]);
+        ui_apply_wallpaper(root, s_book_pages[i].status, s_book_pages[i].content,
+                           s_book_pages[i].hint);
         if (s_book_builders[i] != NULL) {
             s_book_builders[i](s_book_pages[i].content);
         }
@@ -2074,6 +2266,10 @@ void ui_pages_cursor_reset(ui_page_t page)
     }
     s_cursor[page] = 0;
     ui_cursor_render(page);
+    /* 首页是二维宫格, 不走列表光标 —— 单独复位 */
+    if (page == PAGE_HOME) {
+        ui_pages_home_reset();
+    }
 }
 
 /* ===================== 番茄钟（doc/03 §五 第 8 页） ===================== */
@@ -2266,10 +2462,10 @@ static const char *ui_weekday_cn(const ui_data_date_t *d)
 
 void ui_pages_refresh_home(void)
 {
-    if (s_home_schedule_label == NULL) {
+    if (s_home_sched_title == NULL || s_home_sched_body == NULL) {
         return;
     }
-    static char buf[512];
+    static char buf[256];
     ui_data_date_t today;
     ui_data_lesson_t lessons[UI_DATA_MAX_LESSONS];
     uint32_t count = 0;
@@ -2278,33 +2474,37 @@ void ui_pages_refresh_home(void)
     if (ui_data_today(&today) == UI_DATA_OK) {
         rc = ui_data_read_schedule(&today, lessons, UI_DATA_MAX_LESSONS, &count);
     }
-    if (rc != UI_DATA_OK) {
-        lv_label_set_text(s_home_schedule_label, "今日课程\n暂时读不到课表");
-        return;
-    }
-    if (count == 0) {
-        snprintf(buf, sizeof(buf), "今日课程 (%s)\n今天没有课程安排", ui_weekday_cn(&today));
-        lv_label_set_text(s_home_schedule_label, buf);
+    /* 读不到课表 = 当天没课 —— 整块不显示, 不占位。 */
+    if (rc != UI_DATA_OK || count == 0) {
+        lv_obj_add_flag(s_home_sched_title, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_home_sched_body, LV_OBJ_FLAG_HIDDEN);
         return;
     }
 
+    snprintf(buf, sizeof(buf), "今天 %s", ui_weekday_cn(&today));
+    lv_label_set_text(s_home_sched_title, buf);
+
+    /* 每行一节课: 「第N节 科目」 —— N 是课表里的真实节次, 不是枚举序号 */
     size_t pos = 0;
-    int n = snprintf(buf + pos, sizeof(buf) - pos, "今日课程 (%s)\n", ui_weekday_cn(&today));
-    pos += (n > 0) ? (size_t)n : 0;
     uint32_t i;
+    int n;
     for (i = 0; i < count && i < 4 && pos < sizeof(buf); i++) {
-        n = snprintf(buf + pos, sizeof(buf) - pos, "%u.%s %s-%s\n",
-                     (unsigned)(i + 1), lessons[i].subject, lessons[i].start,
-                     lessons[i].end);
+        /* 节次：课表里写了真实节次就用它；没写就按顺序数（避免「第0节」） */
+        unsigned per = (lessons[i].period > 0) ? lessons[i].period : (i + 1);
+        n = snprintf(buf + pos, sizeof(buf) - pos, "%s第%u节 %s",
+                     (i == 0) ? "" : "\n", per, lessons[i].subject);
         if (n <= 0) {
             break;
         }
         pos += (size_t)n;
     }
     if (count > 4 && pos < sizeof(buf)) {
-        snprintf(buf + pos, sizeof(buf) - pos, "……");
+        snprintf(buf + pos, sizeof(buf) - pos, "\n……");
     }
-    lv_label_set_text(s_home_schedule_label, buf);
+    lv_label_set_text(s_home_sched_body, buf);
+
+    lv_obj_clear_flag(s_home_sched_title, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_home_sched_body, LV_OBJ_FLAG_HIDDEN);
 }
 
 /* ===================== 天气与城市（doc/05 §5.2） ===================== */

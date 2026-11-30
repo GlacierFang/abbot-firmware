@@ -44,6 +44,17 @@ int ui_pages_cursor_index(ui_page_t page);
 /** 光标复位到首行（进入页面时调用）。 */
 void ui_pages_cursor_reset(ui_page_t page);
 
+/* ---------- 首页宫格光标（3 列 × 2 行） ---------- */
+/**
+ * 移动首页宫格光标。dx=±1 换列、dy=±1 换行（摇杆五向）。
+ * 返回移动后的格子索引（0..5，row-major）。
+ */
+int ui_pages_home_move(int dx, int dy);
+/** 首页当前选中的格子索引（0..5）。 */
+int ui_pages_home_index(void);
+/** 首页光标复位到第一个格子（进入页面时调用）。 */
+void ui_pages_home_reset(void);
+
 /* ---------- 解析结果页（接云端真实内容） ---------- */
 /**
  * 写入解析结果页：解题步骤正文 + 费曼反问。

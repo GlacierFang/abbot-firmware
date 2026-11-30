@@ -50,6 +50,12 @@ unsigned long millis();
 void delay(unsigned long ms);
 uint32_t random(uint32_t howbig);
 
+/* ---- PSRAM（真实位置: cores/esp32/Arduino.h 间接 include 的 esp32-hal-psram.h）----
+ * ui_display_port.cpp 用它决定 LVGL 缓冲放 PSRAM 还是 SRAM。 */
+bool psramFound();
+uint32_t esp_get_free_heap_size();
+uint32_t esp_get_minimum_free_heap_size();
+
 /* ---- Serial（抄自 cores/esp32/HardwareSerial.h 的 printf 家族）---- */
 class StubSerial {
 public:
