@@ -51,7 +51,34 @@ mkdir -p "$OUT" "$LVGL_CACHE_DIR"
 CFLAGS_COMMON="-O1 -g -w -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE"
 # lvconf 目录放在最前 → LVGL 的 `#include "lv_conf.h"` 命中 host 包装层，
 # 它再包含固件的 include/lv_conf.h（唯一像素配置来源）。
-INCLUDES="-I$ROOT/test/host_render/lvconf -I$ROOT/include -I$ROOT/src -I$ROOT/test/host_stubs -I$LVGL_DIR"
+# -I$ROOT/test/host_render/stubs: host 专用的**类型桩**目录（目前只有 mbedtls/sha256.h）。
+#   为什么要它: include/ota_client.h 会 `#include <mbedtls/sha256.h>` 拿上下文类型。
+#   真实 mbedtls 是系统包 —— 开发机碰巧装了，CI runner 没装，
+#   门禁就会因为「这台机器装了什么」变红，而不是因为「代码对不对」变红。
+#   host 侧不调用任何 mbedtls 函数（见 stubs/mbedtls/sha256.h 注释），
+#   用类型桩把这条环境依赖彻底摘掉，host 构建自此是**自足的**。
+#   注意它必须在 $ROOT/test/host_stubs **之后**:
+#   test/host_stubs 被 host_check_arduino.sh 与真实 mbedtls 单测共用，
+#   那些要**真的** mbedtls；桩只对本目录生效，作用范围最小。
+INCLUDES="-I$ROOT/test/host_render/lvconf -I$ROOT/include -I$ROOT/src -I$ROOT/test/host_stubs -I$ROOT/test/host_render/stubs -I$LVGL_DIR"
+
+# 校验 mbedtls/sha256.h 命中的是**仓内桩**，不是系统包。
+# 命中系统包 = 有人往 -I 顺序里塞了东西，host 构建会重新依赖开发机环境。
+# 用 -M 拿依赖清单（纯路径，无行标记），再取出该头文件的实际路径。
+RESOLVED_SHA256=$(gcc -M -x c++ -DLV_CONF_INCLUDE_SIMPLE $INCLUDES - 2>/dev/null <<'PROBE' \
+    | tr ' ' '\n' | sed 's/\\$//' | grep -m1 'mbedtls/sha256\.h' || true
+#include <mbedtls/sha256.h>
+PROBE
+)
+case "$RESOLVED_SHA256" in
+    "$ROOT/test/host_render/stubs/"*) : ;;
+    *)
+        echo "mbedtls/sha256.h 未命中仓内桩，实际解析到: ${RESOLVED_SHA256:-<解析失败>}" >&2
+        echo "host 构建会重新依赖系统 mbedtls —— 门禁的成败会被机器状态左右。已中止。" >&2
+        exit 3
+        ;;
+esac
+echo "mbedtls/sha256.h → 仓内桩 (${RESOLVED_SHA256#"$ROOT"/})"
 
 # 缓存有效性: 编译参数**或 lv_conf 内容**变了必须重编。
 # 否则 LVGL 的 .o 会带着旧配置（旧的 LV_MEM_CUSTOM / LV_ASSERT_HANDLER / LV_USE_LOG），

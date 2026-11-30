@@ -48,6 +48,15 @@ jobs:
           test -f lvgl.h
           echo "LVGL commit: $(git rev-parse HEAD)"
 
+      # host 构建**不依赖任何系统包**（含 mbedtls）:
+      #   固件头文件链会拉进 <mbedtls/sha256.h>（ota_client.h 用它声明摘要上下文类型），
+      #   但 host 侧只用它的**类型**，不调用任何 mbedtls 函数 ——
+      #   故 test/host_render/stubs/ 提供了类型桩，host 构建自此自足。
+      #   build.sh 会断言该头解析到**仓内桩**，命中系统包即中止，
+      #   防止门禁的成败重新变成「这台 runner 装了什么」。
+      #   （早先版本在这里 apt-get install libmbedtls-dev —— 那只是把环境依赖从
+      #     开发机搬到 runner，门禁还是绑在包状态上；桩更彻底。）
+
       - name: 编译 host 渲染器（固件 UI 原样编到 host）
         run: |
           set -e
