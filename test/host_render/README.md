@@ -104,14 +104,8 @@ bash test/host_render/build.sh
    与真实 mbedtls 单测共用，那些**必须**用真 mbedtls。
    等价性已验证：三个受影响的 TU（`ui_ota_page.cpp` / `host_stubs.cpp` / `host_render.cpp`）
    用桩与用真头的 `.text`、`.rodata` 段**逐字节相同** —— 桩不改变任何行为或像素。
-9. **host 渲染器当了个测出真 bug 的放大镜** —— toast 浮层会吞掉全部手势：
-   `ui_router_handle_gesture()` 在 `OVERLAY_TOAST` 置位时直接 `return`，
-   而 toast 没有任何自动消失机制（`ui_overlay_pop(OVERLAY_TOAST)` 全仓无人调用，
-   只靠 `ui_router_go()` 清）—— 需要手势才能清 toast、有 toast 就收不到手势，死锁。
-   host 回显可确定性复现，真机同样受影响（`src/tasks.cpp` 只弹 toast、从不消它）。
-   旧的手写 JS 模拟屏有自己的状态机，永远暴露不出这个问题。
-   完整分析见**工作区仓**的 `abbot/NOTES-echo-toast-deadlock-2026-11-30.md`（不在本仓）；
-   属固件行为变更，**待拍板**。
+9. **host 渲染器会暴露真实固件行为问题**（手写模拟屏有自己的状态机，永远暴露不出来）。
+   发现即记录，改不改由人决定 —— 见工作区仓 `abbot/NOTES-echo-toast-deadlock-2026-11-30.md`。
 
 ## 当前状态
 
@@ -122,7 +116,7 @@ bash test/host_render/build.sh
 - ✅ 服务端 `HostRenderBridge`（`server/app/host_render_bridge.py`）已接上：
   `GET /admin/api/device-sim/frame` 取帧，`POST /admin/api/device-sim/gesture` 送手势并回新帧
 - ⏳ 真实固件 CI 里整份 `lv_conf.h`（`LV_MEM_CUSTOM 1` + PSRAM 路径）的编译与行为仍待验证
-- ⚠️ toast 浮层死锁会让画面冻住（见「事实 9」）；此时只能重启 abbot 服务恢复
+- ⚠️ 固件若卡死不响应手势，只能重启 abbot 服务恢复回显
 
 ## 门禁价值（已兑现）
 
