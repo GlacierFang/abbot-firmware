@@ -59,6 +59,7 @@ bash test/host_render/build.sh
   ```
   CI 里钉死 commit `fbb73d4b3ffe086a7218bd1a8e51f9e7a260c4b9`（不跟分支走）。
 - gcc / g++ / python3。
+- **不需要任何系统包**（不需要 `libmbedtls-dev`）—— 见下面「事实 8」。
 
 ## serve 模式（服务端对接协议）
 
@@ -92,15 +93,36 @@ bash test/host_render/build.sh
 6. **LVGL 8 的断言处理器默认 `while(1);`** —— 任何 malloc 失败都直接死转而不是返回 NULL。
    host 侧通过 `lvconf/lv_host_assert.h` 让断言可诊断地退出，日志打开才能看到真正原因。
 7. **`Serial.printf` 污染 stdout** —— serve 模式把 stdout 重定向到 stderr，帧走专用 fd。
+8. **`include/ota_client.h` 会拉进 `<mbedtls/sha256.h>`** —— 只为拿摘要上下文的**类型**。
+   真实 mbedtls 是系统包，开发机碰巧装了 `libmbedtls-dev` 才能编过；CI runner 没装，
+   host 门禁曾报 `fatal error: mbedtls/sha256.h: No such file or directory`。
+   这类「本机偶然通过」的依赖，会把门禁的成败变成机器状态的函数 —— 不可接受。
+   改法不是补装包，而是**摘掉依赖**：`test/host_render/stubs/mbedtls/sha256.h` 提供**只含类型**的桩
+   （host 侧不调用任何 mbedtls 函数，`src/net/ota_client.c` 根本不编入 host）；
+   `build.sh` 断言该头解析到**仓内桩**，命中系统包即中止，防止依赖悄悄回流。
+   桩放 `test/host_render/stubs/` 而不是 `test/host_stubs/` —— 后者被 `host_check_arduino.sh`
+   与真实 mbedtls 单测共用，那些**必须**用真 mbedtls。
+   等价性已验证：三个受影响的 TU（`ui_ota_page.cpp` / `host_stubs.cpp` / `host_render.cpp`）
+   用桩与用真头的 `.text`、`.rodata` 段**逐字节相同** —— 桩不改变任何行为或像素。
+9. **host 渲染器当了个测出真 bug 的放大镜** —— toast 浮层会吞掉全部手势：
+   `ui_router_handle_gesture()` 在 `OVERLAY_TOAST` 置位时直接 `return`，
+   而 toast 没有任何自动消失机制（`ui_overlay_pop(OVERLAY_TOAST)` 全仓无人调用，
+   只靠 `ui_router_go()` 清）—— 需要手势才能清 toast、有 toast 就收不到手势，死锁。
+   host 回显可确定性复现，真机同样受影响（`src/tasks.cpp` 只弹 toast、从不消它）。
+   旧的手写 JS 模拟屏有自己的状态机，永远暴露不出这个问题。
+   完整分析见**工作区仓**的 `abbot/NOTES-echo-toast-deadlock-2026-11-30.md`（不在本仓）；
+   属固件行为变更，**待拍板**。
 
 ## 当前状态
 
 - ✅ LVGL 8.3.11 host 编译通过（192 个源文件，带缓存）
 - ✅ 固件 UI 21 个源文件 host 编译通过（这本身就是门禁要证明的事）
 - ✅ serve 模式六种手势逐个验证：每一种都真的改变了固件画面
+- ✅ host 构建**自足**：不依赖任何系统包（含 mbedtls），CI 无需 `apt-get install`
 - ✅ 服务端 `HostRenderBridge`（`server/app/host_render_bridge.py`）已接上：
   `GET /admin/api/device-sim/frame` 取帧，`POST /admin/api/device-sim/gesture` 送手势并回新帧
 - ⏳ 真实固件 CI 里整份 `lv_conf.h`（`LV_MEM_CUSTOM 1` + PSRAM 路径）的编译与行为仍待验证
+- ⚠️ toast 浮层死锁会让画面冻住（见「事实 9」）；此时只能重启 abbot 服务恢复
 
 ## 门禁价值（已兑现）
 
