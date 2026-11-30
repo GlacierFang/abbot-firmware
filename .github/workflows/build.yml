@@ -51,7 +51,13 @@ jobs:
       - name: 编译 host 渲染器（固件 UI 原样编到 host）
         run: |
           set -e
-          bash test/host_render/build.sh
+          # 把完整输出落到文件：runner 日志页有大小限制，而失败信息必须能拿到。
+          bash test/host_render/build.sh 2>&1 | tee /tmp/host_build.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=host UI 编译失败::$(tail -n 40 /tmp/host_build.log | tr '\n' '%0A')"
+            exit "$status"
+          fi
 
       - name: 固件首屏截图（artifact 供人眼审阅，不判 pass/fail）
         if: always()
@@ -61,6 +67,7 @@ jobs:
           path: |
             /tmp/abbot_host_home.png
             /tmp/abbot_host_home.rgb565
+            /tmp/host_build.log
           if-no-files-found: warn
 
   build:
