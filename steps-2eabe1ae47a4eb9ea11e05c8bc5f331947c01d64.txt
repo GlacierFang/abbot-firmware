@@ -1,0 +1,15 @@
+commit: 2eabe1ae47a4eb9ea11e05c8bc5f331947c01d64
+run:    https://github.com/GlacierFang/abbot-firmware/actions/runs/46432392569
+steps:
+{
+  "collect": {
+    "outputs": {},
+    "outcome": "success",
+    "conclusion": "success"
+  },
+  "push_fwbin": {
+    "outputs": {},
+    "outcome": "success",
+    "conclusion": "success"
+  }
+}
