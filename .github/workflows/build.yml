@@ -83,12 +83,25 @@ jobs:
   # WASM 目标编译门禁（Step 3 终态）
   # 守住的是「固件 UI 不只在 native 上能编，还要能在 wasm32 上编」——
   # 浏览器直跑这条路一旦编不过，整个终态就塌回 host 中转。
-  # 与 host 门禁一样自足：emscripten 走 apt 包，不依赖 runner 预装什么。
+  #
+  # emscripten 用官方 emsdk 装（自带配套的 llvm/binaryen），
+  # 不自己拼 apt 包组合、不用容器 —— 那是 CI 自己的机器，交给 CI 官方路径。
   wasm-ui-compile:
     name: 固件 UI · WASM 目标编译门禁
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+
+      - name: 装 emscripten（官方 emsdk）
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git
+          cd emsdk
+          # 优先用与本机验证过的同版本；该版本若不在 emsdk 索引里则退回 latest
+          ./emsdk install 3.1.69 || ./emsdk install latest
+          ./emsdk activate 3.1.69 || ./emsdk activate latest
+          echo "$PWD/upstream/emscripten" >> "$GITHUB_PATH"
+          sed -n 's/^export EM_CONFIG = "\(.*\)"/EM_CONFIG=\1/p' emsdk_env.sh >> "$GITHUB_ENV"
 
       - name: 取 LVGL 8.3.11 源码（钉死 commit）
         run: |
@@ -101,26 +114,6 @@ jobs:
           git checkout -q FETCH_HEAD
           test -f lvgl.h
           echo "LVGL commit: $(git rev-parse HEAD)"
-
-      # emscripten 走 apt 的现成包（3.1.69），不用下 emsdk 的 1GB+。
-      # 注意: Debian 的 emscripten 依赖 node-acorn → Debian nodejs，
-      # 而 runner 上已有 nodesource nodejs → apt 求解冲突。
-      # 解法与本机一致: 只装工具链依赖，emscripten 本体 dpkg -x 解到独立前缀。
-      - name: 装 emscripten（apt 包 + 独立前缀）
-        run: |
-          set -e
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends binaryen ccache clang-19 lld-19 llvm-19
-          mkdir -p /tmp/emsdl && cd /tmp/emsdl
-          apt-get download emscripten
-          deb=$(ls emscripten_*.deb | head -1)
-          sudo mkdir -p /opt/emsdk
-          sudo dpkg -x "$deb" /opt/emsdk
-          sudo ln -sfn /opt/emsdk/usr/share/emscripten /usr/share/emscripten
-          sudo ln -sfn /opt/emsdk/usr/bin/emcc /usr/local/bin/emcc
-          sudo ln -sfn /opt/emsdk/usr/bin/em++ /usr/local/bin/em++
-          echo "EM_CONFIG=/opt/emsdk/usr/share/emscripten/.emscripten" >> "$GITHUB_ENV"
-          echo "PATH=/opt/emsdk/usr/bin:$PATH" >> "$GITHUB_ENV"
 
       - name: 编译 WASM 目标（固件 UI 原样编到 wasm32）
         run: |
