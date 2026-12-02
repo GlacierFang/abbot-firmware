@@ -202,6 +202,31 @@ EMSCRIPTEN_KEEPALIVE void abbotsim_gesture(int code)
     lv_refr_now(NULL);
 }
 
+EMSCRIPTEN_KEEPALIVE void abbotsim_inject_reply(int32_t biz_code, int payload_ptr, int payload_len)
+{
+    /* 网络应答注入口 —— 模拟屏代劳「传输」的那一跳。
+     *
+     * 真机：  net 层收到回包 → ui_router_handle_net_reply()
+     * 模拟屏：浏览器从服务端拿到明文应答 → 写进 WASM 堆 → 本函数 →
+     *         同样进 ui_router_handle_net_reply()
+     *
+     * 所以固件的解析（nr_parse_weather）、状态机（UI_WX_*）与显示策略
+     * 一行不用改 —— 本函数存在的全部意义就是省掉真机的网络栈。
+     */
+    if (payload_ptr == 0 || payload_len <= 0) {
+        return;
+    }
+    char *payload = (char *)(uintptr_t)payload_ptr;
+    ui_router_handle_net_reply(biz_code, payload, (uint32_t)payload_len);
+
+    /* 应答可能改了天气显示 → 重绘（与手势后同一处理） */
+    ui_router_tick();
+    for (int i = 0; i < 6; i++) {
+        lv_timer_handler();
+    }
+    lv_refr_now(NULL);
+}
+
 EMSCRIPTEN_KEEPALIVE const uint8_t *abbotsim_frame(void)
 {
     return s_fb;
