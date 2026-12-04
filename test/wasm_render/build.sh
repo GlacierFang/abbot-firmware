@@ -51,7 +51,7 @@ INCLUDES="-I$ROOT/test/host_render/lvconf -I$ROOT/include -I$ROOT/src -I$ROOT/te
 #   -s INITIAL_MEMORY    起步 32MB，避免每次刷新都 grow
 EMCC_LINK=(
     --no-entry
-    -s EXPORTED_FUNCTIONS=['_abbotsim_init','_abbotsim_tick','_abbotsim_gesture','_abbotsim_inject_reply','_abbotsim_frame','_abbotsim_frame_len','_abbotsim_page','_abbotsim_pixels','_malloc','_free']
+    -s EXPORTED_FUNCTIONS=['_abbotsim_init','_abbotsim_tick','_abbotsim_gesture','_abbotsim_inject_reply','_abbotsim_set_wifi','_abbotsim_frame','_abbotsim_frame_len','_abbotsim_page','_abbotsim_pixels','_malloc','_free']
     -s EXPORTED_RUNTIME_METHODS=['HEAPU8','HEAPU16','HEAP32']
     -s ALLOW_MEMORY_GROWTH=1
     -s INITIAL_MEMORY=33554432

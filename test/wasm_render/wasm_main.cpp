@@ -36,6 +36,7 @@
 #include "board_config.h"
 #include "hal_interfaces.h"
 #include "lvgl.h"
+#include "sim_state.h"
 #include "ui_display_port.h"
 #include "ui_pages.h"
 #include "ui_router.h"
@@ -142,6 +143,7 @@ uint32_t esp_get_minimum_free_heap_size(void) { return 150u * 1024u; }
  *   abbotsim_init()        初始化显示口 + 页面 + 路由，并先跑若干帧完成布局
  *   abbotsim_tick(ms)      推进固件时间线并重绘（JS 定时器调用）
  *   abbotsim_gesture(code) 注入手势（code 与 ui_gesture_t 一致）
+ *   abbotsim_set_wifi()    设置模拟设备的 WiFi 状态（顶栏那格的来源）
  *   abbotsim_frame()       返回帧缓冲在 WASM 堆里的指针
  *   abbotsim_frame_len()   帧缓冲字节数（320*480*2）
  *   abbotsim_page()        当前页面号（调试用）
@@ -220,6 +222,36 @@ EMSCRIPTEN_KEEPALIVE void abbotsim_inject_reply(int32_t biz_code, int payload_pt
     ui_router_handle_net_reply(biz_code, payload, (uint32_t)payload_len);
 
     /* 应答可能改了天气显示 → 重绘（与手势后同一处理） */
+    ui_router_tick();
+    for (int i = 0; i < 6; i++) {
+        lv_timer_handler();
+    }
+    lv_refr_now(NULL);
+}
+
+EMSCRIPTEN_KEEPALIVE void abbotsim_set_wifi(int connected, int ssid_ptr, int ssid_len)
+{
+    /* 模拟设备的 WiFi 状态 —— 顶栏中格的来源。
+     *
+     * 真机：  ESP32 驱动 → net_api 的 g_wifi_state → 状态快照
+     *         → wifi_model_format_chip() → 顶栏文案
+     * 模拟屏：浏览器告知「这段链路通不通 + SSID 叫什么」→ 本函数写入模拟状态
+     *         → 桩的 net_get_device_status() 读它 → 同一条固件链路出文案
+     *
+     * 固件侧零改动：文案仍是固件的 wifi_model_format_chip() 生成的。
+     */
+    char ssid[33];
+    if (ssid_ptr != 0 && ssid_len > 0) {
+        int n = ssid_len < 32 ? ssid_len : 32;
+        memcpy(ssid, (const void *)(uintptr_t)ssid_ptr, (size_t)n);
+        ssid[n] = '\0';
+    } else {
+        ssid[0] = '\0';
+    }
+    sim_state_set_wifi(connected, ssid);
+
+    /* 顶栏每秒刷一次（ui_router_tick 内）—— 这里立刻走一次 tick + 重绘，
+     * 让状态变化马上上屏，不必等下一个 1 秒周期。 */
     ui_router_tick();
     for (int i = 0; i < 6; i++) {
         lv_timer_handler();
