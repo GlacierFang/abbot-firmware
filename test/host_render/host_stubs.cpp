@@ -29,6 +29,7 @@
 #include "ota_client.h"
 #include "voice_capture.h"
 #include "net_client.h"
+#include "sim_state.h"
 
 /* ------------------------------------------------------------------ Arduino 桩 */
 
@@ -190,10 +191,30 @@ bool net_clock_set_manual(int year, int month, int day, int hour, int minute)
     (void)year; (void)month; (void)day; (void)hour; (void)minute;
     return true;
 }
+/* ---- 模拟设备的自身状态（WiFi / 电量）----
+ *
+ * 真机上这份快照由网络任务写（`net_poll_device_status()`，src/net/net_api.cpp:725），
+ * 但 host / WASM 根本没编 net_api.cpp —— 整个 net 层被本文件替代。
+ * 所以「设备自身状态」由 sim_state.h 承担：宿主写、这里读。
+ *
+ * 返回 true = 有一份有效快照（UI 会用它更新顶栏）。
+ * 返回 false = 快照无效，UI 沿用上一份（与真机撞上写入时同义）。
+ */
 bool net_get_device_status(net_device_status_t *out)
 {
-    if (out) memset(out, 0, sizeof(*out));
-    return false;
+    if (out == NULL) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+
+    char ssid[33] = { 0 };
+    int connected = sim_state_get_wifi(ssid, (int)sizeof(ssid));
+    /* WifiConnState 的数值与 wifi_model.c 的 WIFI_CHIP_* 一致（0..3 对齐），
+     * 固件那边直接把它喂给 wifi_model_format_chip()，不在这里翻译文案。 */
+    out->wifi_state = connected ? 3 /* WIFI_STATE_CONNECTED */ : 0 /* WIFI_STATE_DISCONNECTED */;
+    memcpy(out->ssid, ssid, sizeof(out->ssid));
+    out->battery_soc = sim_state_battery_soc();
+    return true;
 }
 void voice_capture_interrupt(void) {}
 
@@ -225,3 +246,48 @@ nc_status_t nc_base64_encode(const uint8_t *in, size_t len, char *out, size_t ou
 
 void net_wifi_request_shutdown(void) {}
 bool net_clock_is_unverified(void) { return false; }
+
+/* ------------------------------------------------------------------ 模拟设备状态
+ *
+ * 「模拟屏顶栏的 WiFi 格」代表**模拟屏到服务端这段链路**：
+ * 浏览器能取到心跳应答 = 这段链路通。
+ *
+ * 默认未连接 —— 与改动前的画面完全一致；宿主显式设置后才变「已连接」。
+ */
+static int s_sim_wifi_connected = 0;
+static char s_sim_wifi_ssid[33] = { 0 };
+
+void sim_state_set_wifi(int connected, const char *ssid)
+{
+    s_sim_wifi_connected = connected ? 1 : 0;
+    if (ssid == NULL) {
+        s_sim_wifi_ssid[0] = '\0';
+        return;
+    }
+    size_t n = strlen(ssid);
+    if (n >= sizeof(s_sim_wifi_ssid)) {
+        n = sizeof(s_sim_wifi_ssid) - 1;
+    }
+    memcpy(s_sim_wifi_ssid, ssid, n);
+    s_sim_wifi_ssid[n] = '\0';
+}
+
+int sim_state_get_wifi(char *out_ssid, int out_cap)
+{
+    if (out_ssid != NULL && out_cap > 0) {
+        size_t n = strlen(s_sim_wifi_ssid);
+        if (n >= (size_t)out_cap) {
+            n = (size_t)out_cap - 1;
+        }
+        memcpy(out_ssid, s_sim_wifi_ssid, n);
+        out_ssid[n] = '\0';
+    }
+    return s_sim_wifi_connected;
+}
+
+int sim_state_battery_soc(void)
+{
+    /* 与 hal_power_read_battery() 桩返回的 soc 一致（80）——
+     * 真机上电量走 I2C，host 侧没有那根总线。 */
+    return 80;
+}
